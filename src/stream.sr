@@ -1,0 +1,64 @@
+// GPU streams: independent, ordered queues of work.
+
+mod export stream;
+
+import * from native;
+import { GpuException } from gpu_exception;
+import { GpuContext } from context;
+
+// An ordered queue of GPU work.
+public class Stream {
+    private prop int streamHandle;
+    private prop bool owns;
+
+    construct(int streamHandle, bool owns) {
+        this.streamHandle = streamHandle;
+        this.owns = owns;
+    }
+
+    // Creates a new stream in `context`.
+    public static Stream create(GpuContext context) {
+        int[] streamOut = [0];
+        requireStreamSuccess(cuStreamCreate(&streamOut, STREAM_FLAG_DEFAULT), "cuStreamCreate");
+        return new Stream(streamOut[0], true);
+    }
+
+    // The default (null) stream: work is ordered after all other streams.
+    public static Stream defaultStream() {
+        return new Stream(0, false);
+    }
+
+    public int nativeHandle() {
+        return this.streamHandle;
+    }
+
+    // Blocks until all work in this stream has completed.
+    public void synchronize() {
+        requireStreamSuccess(cuStreamSynchronize(this.streamHandle), "cuStreamSynchronize");
+    }
+
+    // Answers whether all work in this stream has completed.
+    public bool isComplete() {
+        int status = cuStreamQuery(this.streamHandle);
+        if (status == GPU_STATUS_NOT_READY) {
+            return false;
+        }
+        requireStreamSuccess(status, "cuStreamQuery");
+        return true;
+    }
+
+    // Releases the stream. Work already submitted still runs.
+    public void close() {
+        if (this.owns && this.streamHandle != 0) {
+            requireStreamSuccess(cuStreamDestroy(this.streamHandle), "cuStreamDestroy");
+            this.streamHandle = 0;
+            this.owns = false;
+        }
+    }
+}
+
+void requireStreamSuccess(int status, string operation) {
+    if (status != GPU_STATUS_SUCCESS) {
+        throw new GpuException(operation + " failed", status);
+    }
+}

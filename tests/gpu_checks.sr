@@ -1,0 +1,48 @@
+// Checks for the GPU backend. Requires a GPU compute driver and runs on a
+// machine with a usable device. When no device is present it reports and
+// exits successfully (the CPU backend covers numeric correctness).
+
+import * from ops;
+import * from context;
+import { Gpu } from ops;
+import { DeviceTensor } from tensor;
+
+void requireClose(float64 actual, float64 expected, string label) {
+    float64 difference = actual - expected;
+    if (difference < 0.0) { difference = -difference; }
+    if (difference > 1e-6) {
+        printline("FAIL " + label + ": got " + actual + " expected " + expected);
+        exit(1);
+    }
+}
+
+void main() {
+    if (!gpuAvailable()) {
+        printline("no GPU device; skipping GPU checks");
+        exit(0);
+    }
+
+    // elementwise PTX source must be provided by the caller; see kernels/elementwise.ptx
+    string ptx = readString("kernels/elementwise.ptx");
+    Gpu gpu = Gpu.open(ptx);
+
+    int[] shape = [2, 2];
+    DeviceTensor a = gpu.fromFlatShaped([1.0, 2.0, 3.0, 4.0], 2, 2);
+    DeviceTensor b = gpu.fromFlatShaped([1.0, 2.0, 3.0, 4.0], 2, 2);
+
+    DeviceTensor sum = gpu.add(a, b);
+    requireClose(sum.toFlat()[0], 2.0, "gpu add[0]");
+    requireClose(sum.toFlat()[3], 8.0, "gpu add[3]");
+
+    DeviceTensor scaled = gpu.scale(a, 3.0);
+    requireClose(scaled.toFlat()[1], 6.0, "gpu scale[1]");
+
+    DeviceTensor reluInput = gpu.fromFlat([-1.0, 2.0]);
+    DeviceTensor activated = gpu.relu(reluInput);
+    requireClose(activated.toFlat()[0], 0.0, "gpu relu[0]");
+    requireClose(activated.toFlat()[1], 2.0, "gpu relu[1]");
+
+    gpu.synchronize();
+    printline("gpu checks passed");
+    exit(0);
+}

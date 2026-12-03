@@ -1,0 +1,21 @@
+{
+    name: "cuda",
+    version: "0.1.0",
+    description: "GPU acceleration library: device tensors, kernels, and CPU fallback for Silver numeric libraries",
+    author: "Silver",
+    copyright: "Copyright 2026",
+    type: "quicksilver",
+    entry: "src/cuda.sr",
+    sources: [
+        "src"
+    ],
+    nativeModules: [
+        {
+            module: "cudaNative",
+            windows: "nvcuda.dll",
+            linux: "libcuda.so.1"
+        }
+    ],
+    output: "cuda.qs"
+}
+

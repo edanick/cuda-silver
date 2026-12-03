@@ -1,0 +1,415 @@
+//
+// Elementwise tensor kernels. One thread per element.
+// All buffers are float64 (f64). `n` is the element count.
+//
+// Target sm_60 keeps the PTX forward-compatible; the driver JIT-compiles it
+// for the resident device.
+
+.version 6.4
+.target sm_60
+.address_size 64
+
+// dst[i] = src[i] + value
+.visible .entry addScalar(
+    .param .u64 dst,
+    .param .u64 src,
+    .param .f64 value,
+    .param .u32 n
+)
+{
+    .reg .pred %p;
+    .reg .u32 %r<4>;
+    .reg .u64 %rd<6>;
+    .reg .f64 %f<3>;
+
+    ld.param.u64 %rd1, [dst];
+    ld.param.u64 %rd2, [src];
+    ld.param.f64 %f1, [value];
+    ld.param.u32 %r1, [n];
+
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r0, %tid.x;
+    mad.lo.u32 %r0, %r2, %r3, %r0;
+    setp.ge.u32 %p, %r0, %r1;
+    @%p ret;
+
+    cvt.u64.u32 %rd3, %r0;
+    shl.b64 %rd3, %rd3, 3;
+    add.u64 %rd4, %rd2, %rd3;
+    add.u64 %rd5, %rd1, %rd3;
+    ld.global.f64 %f2, [%rd4];
+    add.f64 %f2, %f2, %f1;
+    st.global.f64 [%rd5], %f2;
+    ret;
+}
+
+// dst[i] = src[i] * value
+.visible .entry scale(
+    .param .u64 dst,
+    .param .u64 src,
+    .param .f64 value,
+    .param .u32 n
+)
+{
+    .reg .pred %p;
+    .reg .u32 %r<4>;
+    .reg .u64 %rd<6>;
+    .reg .f64 %f<3>;
+
+    ld.param.u64 %rd1, [dst];
+    ld.param.u64 %rd2, [src];
+    ld.param.f64 %f1, [value];
+    ld.param.u32 %r1, [n];
+
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r0, %tid.x;
+    mad.lo.u32 %r0, %r2, %r3, %r0;
+    setp.ge.u32 %p, %r0, %r1;
+    @%p ret;
+
+    cvt.u64.u32 %rd3, %r0;
+    shl.b64 %rd3, %rd3, 3;
+    add.u64 %rd4, %rd2, %rd3;
+    add.u64 %rd5, %rd1, %rd3;
+    ld.global.f64 %f2, [%rd4];
+    mul.f64 %f2, %f2, %f1;
+    st.global.f64 [%rd5], %f2;
+    ret;
+}
+
+// dst[i] = left[i] + right[i]
+.visible .entry add(
+    .param .u64 dst,
+    .param .u64 left,
+    .param .u64 right,
+    .param .u32 n
+)
+{
+    .reg .pred %p;
+    .reg .u32 %r<4>;
+    .reg .u64 %rd<8>;
+    .reg .f64 %f<3>;
+
+    ld.param.u64 %rd1, [dst];
+    ld.param.u64 %rd2, [left];
+    ld.param.u64 %rd3, [right];
+    ld.param.u32 %r1, [n];
+
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r0, %tid.x;
+    mad.lo.u32 %r0, %r2, %r3, %r0;
+    setp.ge.u32 %p, %r0, %r1;
+    @%p ret;
+
+    cvt.u64.u32 %rd4, %r0;
+    shl.b64 %rd4, %rd4, 3;
+    add.u64 %rd5, %rd2, %rd4;
+    add.u64 %rd6, %rd3, %rd4;
+    add.u64 %rd7, %rd1, %rd4;
+    ld.global.f64 %f1, [%rd5];
+    ld.global.f64 %f2, [%rd6];
+    add.f64 %f1, %f1, %f2;
+    st.global.f64 [%rd7], %f1;
+    ret;
+}
+
+// dst[i] = left[i] - right[i]
+.visible .entry sub(
+    .param .u64 dst,
+    .param .u64 left,
+    .param .u64 right,
+    .param .u32 n
+)
+{
+    .reg .pred %p;
+    .reg .u32 %r<4>;
+    .reg .u64 %rd<8>;
+    .reg .f64 %f<3>;
+
+    ld.param.u64 %rd1, [dst];
+    ld.param.u64 %rd2, [left];
+    ld.param.u64 %rd3, [right];
+    ld.param.u32 %r1, [n];
+
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r0, %tid.x;
+    mad.lo.u32 %r0, %r2, %r3, %r0;
+    setp.ge.u32 %p, %r0, %r1;
+    @%p ret;
+
+    cvt.u64.u32 %rd4, %r0;
+    shl.b64 %rd4, %rd4, 3;
+    add.u64 %rd5, %rd2, %rd4;
+    add.u64 %rd6, %rd3, %rd4;
+    add.u64 %rd7, %rd1, %rd4;
+    ld.global.f64 %f1, [%rd5];
+    ld.global.f64 %f2, [%rd6];
+    sub.f64 %f1, %f1, %f2;
+    st.global.f64 [%rd7], %f1;
+    ret;
+}
+
+// dst[i] = left[i] * right[i]
+.visible .entry mul(
+    .param .u64 dst,
+    .param .u64 left,
+    .param .u64 right,
+    .param .u32 n
+)
+{
+    .reg .pred %p;
+    .reg .u32 %r<4>;
+    .reg .u64 %rd<8>;
+    .reg .f64 %f<3>;
+
+    ld.param.u64 %rd1, [dst];
+    ld.param.u64 %rd2, [left];
+    ld.param.u64 %rd3, [right];
+    ld.param.u32 %r1, [n];
+
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r0, %tid.x;
+    mad.lo.u32 %r0, %r2, %r3, %r0;
+    setp.ge.u32 %p, %r0, %r1;
+    @%p ret;
+
+    cvt.u64.u32 %rd4, %r0;
+    shl.b64 %rd4, %rd4, 3;
+    add.u64 %rd5, %rd2, %rd4;
+    add.u64 %rd6, %rd3, %rd4;
+    add.u64 %rd7, %rd1, %rd4;
+    ld.global.f64 %f1, [%rd5];
+    ld.global.f64 %f2, [%rd6];
+    mul.f64 %f1, %f1, %f2;
+    st.global.f64 [%rd7], %f1;
+    ret;
+}
+
+// dst[i] = left[i] / right[i]
+.visible .entry div(
+    .param .u64 dst,
+    .param .u64 left,
+    .param .u64 right,
+    .param .u32 n
+)
+{
+    .reg .pred %p;
+    .reg .u32 %r<4>;
+    .reg .u64 %rd<8>;
+    .reg .f64 %f<3>;
+
+    ld.param.u64 %rd1, [dst];
+    ld.param.u64 %rd2, [left];
+    ld.param.u64 %rd3, [right];
+    ld.param.u32 %r1, [n];
+
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r0, %tid.x;
+    mad.lo.u32 %r0, %r2, %r3, %r0;
+    setp.ge.u32 %p, %r0, %r1;
+    @%p ret;
+
+    cvt.u64.u32 %rd4, %r0;
+    shl.b64 %rd4, %rd4, 3;
+    add.u64 %rd5, %rd2, %rd4;
+    add.u64 %rd6, %rd3, %rd4;
+    add.u64 %rd7, %rd1, %rd4;
+    ld.global.f64 %f1, [%rd5];
+    ld.global.f64 %f2, [%rd6];
+    div.rn.f64 %f1, %f1, %f2;
+    st.global.f64 [%rd7], %f1;
+    ret;
+}
+
+// dst[i] = max(0, src[i])
+.visible .entry relu(
+    .param .u64 dst,
+    .param .u64 src,
+    .param .u32 n
+)
+{
+    .reg .pred %p;
+    .reg .u32 %r<4>;
+    .reg .u64 %rd<6>;
+    .reg .f64 %f<3>;
+
+    ld.param.u64 %rd1, [dst];
+    ld.param.u64 %rd2, [src];
+    ld.param.u32 %r1, [n];
+
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r0, %tid.x;
+    mad.lo.u32 %r0, %r2, %r3, %r0;
+    setp.ge.u32 %p, %r0, %r1;
+    @%p ret;
+
+    cvt.u64.u32 %rd3, %r0;
+    shl.b64 %rd3, %rd3, 3;
+    add.u64 %rd4, %rd2, %rd3;
+    add.u64 %rd5, %rd1, %rd3;
+    ld.global.f64 %f1, [%rd4];
+    max.f64 %f1, %f1, 0d0000000000000000;
+    st.global.f64 [%rd5], %f1;
+    ret;
+}
+
+// dst[i] = 1 / (1 + exp(-src[i]))
+.visible .entry sigmoid(
+    .param .u64 dst,
+    .param .u64 src,
+    .param .u32 n
+)
+{
+    .reg .pred %p;
+    .reg .u32 %r<4>;
+    .reg .u64 %rd<6>;
+    .reg .f64 %f<4>;
+    .reg .f32 %g<3>;
+
+    ld.param.u64 %rd1, [dst];
+    ld.param.u64 %rd2, [src];
+    ld.param.u32 %r1, [n];
+
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r0, %tid.x;
+    mad.lo.u32 %r0, %r2, %r3, %r0;
+    setp.ge.u32 %p, %r0, %r1;
+    @%p ret;
+
+    cvt.u64.u32 %rd3, %r0;
+    shl.b64 %rd3, %rd3, 3;
+    add.u64 %rd4, %rd2, %rd3;
+    add.u64 %rd5, %rd1, %rd3;
+    ld.global.f64 %f1, [%rd4];
+    neg.f64 %f1, %f1;
+    // exp(-x) computed on the single-precision path: exp2(t) with t=(-x)*log2e
+    cvt.rn.f32.f64 %g1, %f1;
+    mul.f32 %g1, %g1, 0f3FB8AA3B;           // log2(e)
+    ex2.approx.f32 %g1, %g1;
+    cvt.f64.f32 %f1, %g1;
+    add.f64 %f2, %f1, 0d3FF0000000000000;   // 1 + exp(-x)
+    mov.f64 %f3, 0d3FF0000000000000;
+    div.rn.f64 %f1, %f3, %f2;
+    st.global.f64 [%rd5], %f1;
+    ret;
+}
+
+// dst[i] = tanh(src[i])
+.visible .entry tanhKernel(
+    .param .u64 dst,
+    .param .u64 src,
+    .param .u32 n
+)
+{
+    .reg .pred %p;
+    .reg .u32 %r<4>;
+    .reg .u64 %rd<6>;
+    .reg .f64 %f<5>;
+    .reg .f32 %g<3>;
+
+    ld.param.u64 %rd1, [dst];
+    ld.param.u64 %rd2, [src];
+    ld.param.u32 %r1, [n];
+
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r0, %tid.x;
+    mad.lo.u32 %r0, %r2, %r3, %r0;
+    setp.ge.u32 %p, %r0, %r1;
+    @%p ret;
+
+    cvt.u64.u32 %rd3, %r0;
+    shl.b64 %rd3, %rd3, 3;
+    add.u64 %rd4, %rd2, %rd3;
+    add.u64 %rd5, %rd1, %rd3;
+    ld.global.f64 %f1, [%rd4];
+    // tanh(x) = 1 - 2/(exp(2x)+1); exp on the single-precision path
+    mul.f64 %f1, %f1, 0d4000000000000000;   // 2x
+    cvt.rn.f32.f64 %g1, %f1;
+    mul.f32 %g1, %g1, 0f3FB8AA3B;           // *log2e
+    ex2.approx.f32 %g1, %g1;                // exp(2x)
+    cvt.f64.f32 %f1, %g1;
+    add.f64 %f1, %f1, 0d3FF0000000000000;   // exp(2x)+1
+    mov.f64 %f2, 0d4000000000000000;
+    div.rn.f64 %f2, %f2, %f1;               // 2/(exp(2x)+1)
+    mov.f64 %f3, 0d3FF0000000000000;
+    sub.f64 %f3, %f3, %f2;                  // 1 - 2/(...)
+    st.global.f64 [%rd5], %f3;
+    ret;
+}
+
+// dst[i] = exp(src[i])
+.visible .entry expKernel(
+    .param .u64 dst,
+    .param .u64 src,
+    .param .u32 n
+)
+{
+    .reg .pred %p;
+    .reg .u32 %r<4>;
+    .reg .u64 %rd<6>;
+    .reg .f64 %f<3>;
+    .reg .f32 %g<2>;
+
+    ld.param.u64 %rd1, [dst];
+    ld.param.u64 %rd2, [src];
+    ld.param.u32 %r1, [n];
+
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r0, %tid.x;
+    mad.lo.u32 %r0, %r2, %r3, %r0;
+    setp.ge.u32 %p, %r0, %r1;
+    @%p ret;
+
+    cvt.u64.u32 %rd3, %r0;
+    shl.b64 %rd3, %rd3, 3;
+    add.u64 %rd4, %rd2, %rd3;
+    add.u64 %rd5, %rd1, %rd3;
+    ld.global.f64 %f1, [%rd4];
+    // exp(x)=exp2(x*log2e) on the single-precision path
+    cvt.rn.f32.f64 %g1, %f1;
+    mul.f32 %g1, %g1, 0f3FB8AA3B;
+    ex2.approx.f32 %g1, %g1;
+    cvt.f64.f32 %f1, %g1;
+    st.global.f64 [%rd5], %f1;
+    ret;
+}
+
+// dst[i] = src[i], fill every element with `value`
+.visible .entry fillKernel(
+    .param .u64 dst,
+    .param .f64 value,
+    .param .u32 n
+)
+{
+    .reg .pred %p;
+    .reg .u32 %r<4>;
+    .reg .u64 %rd<5>;
+    .reg .f64 %f<2>;
+
+    ld.param.u64 %rd1, [dst];
+    ld.param.f64 %f1, [value];
+    ld.param.u32 %r1, [n];
+
+    mov.u32 %r2, %ctaid.x;
+    mov.u32 %r3, %ntid.x;
+    mov.u32 %r0, %tid.x;
+    mad.lo.u32 %r0, %r2, %r3, %r0;
+    setp.ge.u32 %p, %r0, %r1;
+    @%p ret;
+
+    cvt.u64.u32 %rd2, %r0;
+    shl.b64 %rd2, %rd2, 3;
+    add.u64 %rd3, %rd1, %rd2;
+    st.global.f64 [%rd3], %f1;
+    ret;
+}

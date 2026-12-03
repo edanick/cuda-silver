@@ -1,0 +1,69 @@
+// GPU events: markers in a stream used to order work and measure time.
+
+mod export event;
+
+import * from native;
+import { GpuException } from gpu_exception;
+import { Stream } from stream;
+
+// A point in a stream's timeline.
+public class Event {
+    private prop int eventHandle;
+
+    construct(int eventHandle) {
+        this.eventHandle = eventHandle;
+    }
+
+    // Creates an event. `timing` enables elapsed-time measurement.
+    public static Event create(bool timing) {
+        int[] eventOut = [0];
+        int flags = EVENT_FLAG_DEFAULT;
+        if (!timing) {
+            flags = EVENT_FLAG_DISABLE_TIMING;
+        }
+        requireEventSuccess(cuEventCreate(&eventOut, flags), "cuEventCreate");
+        return new Event(eventOut[0]);
+    }
+
+    // Records this event in `stream`.
+    public void record(Stream stream) {
+        requireEventSuccess(cuEventRecord(this.eventHandle, stream.nativeHandle()), "cuEventRecord");
+    }
+
+    // Blocks until this event has completed.
+    public void synchronize() {
+        requireEventSuccess(cuEventSynchronize(this.eventHandle), "cuEventSynchronize");
+    }
+
+    // Answers whether this event has completed.
+    public bool isComplete() {
+        int status = cuEventQuery(this.eventHandle);
+        if (status == GPU_STATUS_NOT_READY) {
+            return false;
+        }
+        requireEventSuccess(status, "cuEventQuery");
+        return true;
+    }
+
+    // Milliseconds from `startEvent` to `endEvent`.
+    public static float64 elapsedMilliseconds(Event startEvent, Event endEvent) {
+        float64[] millisecondsOut = [0.0];
+        requireEventSuccess(
+            cuEventElapsedTime(&millisecondsOut, startEvent.eventHandle, endEvent.eventHandle),
+            "cuEventElapsedTime");
+        return millisecondsOut[0];
+    }
+
+    public void close() {
+        if (this.eventHandle != 0) {
+            requireEventSuccess(cuEventDestroy(this.eventHandle), "cuEventDestroy");
+            this.eventHandle = 0;
+        }
+    }
+}
+
+void requireEventSuccess(int status, string operation) {
+    if (status != GPU_STATUS_SUCCESS) {
+        throw new GpuException(operation + " failed", status);
+    }
+}

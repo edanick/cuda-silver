@@ -1,0 +1,205 @@
+// GPU kernels: loaded modules and launchable entry points.
+
+mod export kernel;
+
+import * from native;
+import * from win32.msvcrt;
+import * from win32.kernel32;
+import { GpuException } from gpu_exception;
+import { GpuContext } from context;
+import { Stream } from stream;
+
+// Block size used for one-dimensional elementwise launches.
+int DEFAULT_BLOCK_SIZE = 256;
+
+// A compiled GPU module. Owns a set of kernels.
+public class KernelModule {
+    private prop int moduleHandle;
+
+    construct(int moduleHandle) {
+        this.moduleHandle = moduleHandle;
+    }
+
+    // Loads a module from PTX source. `source` is a complete PTX translation
+    // unit; the driver JIT-compiles it for the resident device.
+    public static KernelModule loadPtx(GpuContext context, string source) {
+        string terminated = source + "\u0000";   // driver expects NUL-terminated text
+        int[] moduleOut = [0];
+        int status = cuModuleLoadData(&moduleOut, &terminated);
+        if (status != GPU_STATUS_SUCCESS) {
+            throw new GpuException("cuModuleLoadData failed", status);
+        }
+        return new KernelModule(moduleOut[0]);
+    }
+
+    // Answers the kernel named `name` from this module.
+    public Kernel kernel(string name) {
+        int[] functionOut = [0];
+        string terminated = name + "\u0000";
+        int status = cuModuleGetFunction(&functionOut, this.moduleHandle, &terminated);
+        if (status != GPU_STATUS_SUCCESS) {
+            throw new GpuException("cuModuleGetFunction failed for kernel " + name, status);
+        }
+        return new Kernel(functionOut[0], name);
+    }
+
+    public int nativeHandle() {
+        return this.moduleHandle;
+    }
+
+    public void close() {
+        if (this.moduleHandle != 0) {
+            int status = cuModuleUnload(this.moduleHandle);
+            if (status != GPU_STATUS_SUCCESS) {
+                throw new GpuException("cuModuleUnload failed", status);
+            }
+            this.moduleHandle = 0;
+        }
+    }
+}
+
+// A single launchable kernel.
+public class Kernel {
+    private prop int functionHandle;
+    private prop string name;
+
+    construct(int functionHandle, string name) {
+        this.functionHandle = functionHandle;
+        this.name = name;
+    }
+
+    public string kernelName() {
+        return this.name;
+    }
+
+    public int nativeHandle() {
+        return this.functionHandle;
+    }
+
+    // Launches a one-dimensional grid covering `elementCount` items, one
+    // thread per element, `blockX` threads per block.
+    public void launch1D(int elementCount, int blockX, KernelArgument[] parameters, Stream stream) {
+        int gridX = (elementCount + blockX - 1) / blockX;
+        if (gridX < 1) {
+            gridX = 1;
+        }
+        launch(gridX, 1, 1, blockX, 1, 1, 0, stream, parameters);
+    }
+
+    // Full launch. `sharedMemBytes` reserves dynamic shared memory per block.
+    public void launch(
+        int gridX, int gridY, int gridZ,
+        int blockX, int blockY, int blockZ,
+        int sharedMemBytes,
+        Stream stream,
+        KernelArgument[] parameters
+    ) {
+        // Native scratch: one contiguous block of argument bytes + an array of
+        // pointers, one pointer per argument.
+        int scratchBytes = 8192 + parameters.length * 8 + 16;
+        int scratch = VirtualAlloc(0, scratchBytes, 0x3000, 0x04);  // MEM_COMMIT|MEM_RESERVE, PAGE_READWRITE
+        int argumentValues = scratch;
+        int argumentPointers = scratch + 8192;
+
+        int valueOffset = 0;
+        int index = 0;
+        while (index < parameters.length) {
+            KernelArgument argument = parameters[index];
+            int width = argument.width();
+            // pointer slot -> address of this argument's bytes
+            int argumentAddress = argumentValues + valueOffset;
+            memcpy(argumentPointers + index * 8, &argumentAddress, 8);
+            argument.copyBytesInto(argumentValues + valueOffset);
+            valueOffset += 8;
+            index++;
+        }
+
+        int streamHandle = 0;
+        if (stream != null) {
+            streamHandle = stream.nativeHandle();
+        }
+        int status = cuLaunchKernel(
+            this.functionHandle,
+            gridX, gridY, gridZ,
+            blockX, blockY, blockZ,
+            sharedMemBytes,
+            streamHandle,
+            argumentPointers,
+            0);
+        VirtualFree(scratch, 0, 0x8000);  // MEM_RELEASE
+        if (status != GPU_STATUS_SUCCESS) {
+            throw new GpuException("cuLaunchKernel failed for kernel " + this.name, status);
+        }
+    }
+}
+
+// One kernel argument. Silver passes the value; the launcher copies its native
+// bytes into a contiguous native block.
+public class KernelArgument {
+    private prop int64 rawValue;
+    private prop int width;
+
+    private construct(int64 rawValue, int width) {
+        this.rawValue = rawValue;
+        this.width = width;
+    }
+
+    // A device pointer or `int64` scalar (8 bytes).
+    public static KernelArgument unsigned64(int value) {
+        return new KernelArgument(value, 8);
+    }
+
+    // A 32-bit scalar such as an element count (4 bytes).
+    public static KernelArgument unsigned32(int value) {
+        return new KernelArgument(value & 0xFFFFFFFF, 4);
+    }
+
+    // A `float64` scalar (8 bytes), reinterpreted to its IEEE-754 pattern.
+    public static KernelArgument float64(float64 value) {
+        return new KernelArgument(scalarBits(value), 8);
+    }
+
+    public int width() {
+        return this.width;
+    }
+
+    // Copies this argument's bytes to native address `destination`.
+    public void copyBytesInto(int destination) {
+        if (this.width == 4) {
+            int32 low = int32(this.rawValue);
+            memcpy(destination, &low, 4);
+        } else {
+            int64 full = int64(this.rawValue);
+            memcpy(destination, &full, 8);
+        }
+    }
+}
+
+// Reinterprets a `float64` scalar as its 64-bit pattern by copying its host
+// bytes through native memory.
+int64 scalarBits(float64 value) {
+    int scratch = VirtualAlloc(0, 16, 0x3000, 0x04);
+    memcpy(scratch, &value, 8);
+    int64 result = 0;
+    memcpy(&result, scratch, 8);
+    VirtualFree(scratch, 0, 0x8000);
+    return result;
+}
+
+// Copies `elementCount` host `float64` values to device memory.
+void copyHostFloat64ToDevice(int devicePointer, float64[] source, int elementCount) {
+    int byteCount = elementCount * 8;
+    int status = cuMemcpyHtoD(devicePointer, &source, byteCount);
+    if (status != GPU_STATUS_SUCCESS) {
+        throw new GpuException("cuMemcpyHtoD failed", status);
+    }
+}
+
+// Copies `elementCount` device `float64` values to a host array.
+void copyDeviceFloat64ToHost(float64[] destination, int devicePointer, int elementCount) {
+    int byteCount = elementCount * 8;
+    int status = cuMemcpyDtoH(&destination, devicePointer, byteCount);
+    if (status != GPU_STATUS_SUCCESS) {
+        throw new GpuException("cuMemcpyDtoH failed", status);
+    }
+}

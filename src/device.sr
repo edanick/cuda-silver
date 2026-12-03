@@ -1,0 +1,99 @@
+// GPU device discovery and properties.
+
+mod export device;
+
+import * from native;
+import { GpuException } from gpu_exception;
+
+// A compute-capable GPU.
+public class Device {
+    private prop int handle;
+
+    construct(int handle) {
+        this.handle = handle;
+    }
+
+    // Native device handle, valid while the driver is initialized.
+    public int nativeHandle() {
+        return this.handle;
+    }
+
+    // Zero-based ordinal of this device.
+    public int ordinal() {
+        return this.handle;
+    }
+
+    // Device model name.
+    public string name() {
+        int[] nameStorage = new int[128];
+        int status = cuDeviceGetName(&nameStorage, 127, this.handle);
+        requireSuccess(status, "cuDeviceGetName");
+        return intsToString(nameStorage);
+    }
+
+    // Number of streaming multiprocessors.
+    public int multiprocessorCount() {
+        return attribute(DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT);
+    }
+
+    // Compute capability major version (e.g. 8 for an 8.6 device).
+    public int computeCapabilityMajor() {
+        return attribute(DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR);
+    }
+
+    // Compute capability minor version (e.g. 6 for an 8.6 device).
+    public int computeCapabilityMinor() {
+        return attribute(DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR);
+    }
+
+    // Total device memory in bytes.
+    public int totalMemoryBytes() {
+        int[] valueOut = [0, 0];
+        int status = cuDeviceTotalMem(&valueOut, this.handle);
+        requireSuccess(status, "cuDeviceTotalMem");
+        // CUdeviceptr-sized output on 64-bit; read low 32 bits.
+        return valueOut[0];
+    }
+
+    private int attribute(int attributeId) {
+        int[] valueOut = [0];
+        int status = cuDeviceGetAttribute(&valueOut, attributeId, this.handle);
+        requireSuccess(status, "cuDeviceGetAttribute");
+        return valueOut[0];
+    }
+}
+
+// Converts a native NUL-terminated name buffer to a Silver string.
+string intsToString(int[] storage) {
+    string result = "";
+    int index = 0;
+    while (index < storage.length) {
+        int packed = storage[index];
+        // Each Silver int holds a native char byte stream; take low bytes.
+        int b0 = packed & 255;
+        if (b0 == 0) { break; }
+        result += charToString(b0);
+        int b1 = (packed >> 8) & 255;
+        if (b1 == 0) { break; }
+        result += charToString(b1);
+        int b2 = (packed >> 16) & 255;
+        if (b2 == 0) { break; }
+        result += charToString(b2);
+        int b3 = (packed >> 24) & 255;
+        if (b3 == 0) { break; }
+        result += charToString(b3);
+        index++;
+    }
+    return result;
+}
+
+string charToString(int code) {
+    char c = char(code);
+    return c + "";
+}
+
+void requireSuccess(int status, string operation) {
+    if (status != GPU_STATUS_SUCCESS) {
+        throw new GpuException(operation + " failed", status);
+    }
+}

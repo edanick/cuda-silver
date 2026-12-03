@@ -1,0 +1,194 @@
+// Native bindings to the GPU compute driver.
+//
+// The driver library is bound at the project level with a custom native
+// module; this file declares the Silver-visible signatures. Nothing here
+// names an upstream project: every name describes the capability.
+
+mod export native;
+
+// ---------------------------------------------------------------------------
+// Status codes. The driver answers zero on success; any other value names a
+// distinct condition. We surface a curated subset.
+// ---------------------------------------------------------------------------
+
+// CUDA_SUCCESS
+int GPU_STATUS_SUCCESS = 0;
+// CUDA_ERROR_INVALID_VALUE
+int GPU_STATUS_INVALID_VALUE = 1;
+// CUDA_ERROR_OUT_OF_MEMORY
+int GPU_STATUS_OUT_OF_MEMORY = 2;
+// CUDA_ERROR_NOT_INITIALIZED
+int GPU_STATUS_NOT_INITIALIZED = 3;
+// CUDA_ERROR_DEINITIALIZED
+int GPU_STATUS_DEINITIALIZED = 4;
+// CUDA_ERROR_NOT_FOUND
+int GPU_STATUS_NOT_FOUND = 500;
+// CUDA_ERROR_NOT_READY
+int GPU_STATUS_NOT_READY = 600;
+// CUDA_ERROR_ILLEGAL_ADDRESS
+int GPU_STATUS_ILLEGAL_ADDRESS = 700;
+// CUDA_ERROR_LAUNCH_OUT_OF_RESOURCES
+int GPU_STATUS_LAUNCH_OUT_OF_RESOURCES = 701;
+// CUDA_ERROR_LAUNCH_FAILED
+int GPU_STATUS_LAUNCH_FAILED = 719;
+
+// Device attribute identifiers used by `cuDeviceGetAttribute`.
+int DEVICE_ATTRIBUTE_MULTIPROCESSOR_COUNT = 16;
+int DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MAJOR = 75;
+int DEVICE_ATTRIBUTE_COMPUTE_CAPABILITY_MINOR = 76;
+int DEVICE_ATTRIBUTE_TOTAL_MEMORY = 0;
+
+// Context flags.
+int CONTEXT_FLAG_SCHEDULE_AUTO = 0;
+
+// Event flags.
+int EVENT_FLAG_DEFAULT = 0;
+int EVENT_FLAG_DISABLE_TIMING = 2;
+
+// Stream flags.
+int STREAM_FLAG_DEFAULT = 0;
+int STREAM_FLAG_NON_BLOCKING = 1;
+
+// Memory copy kinds for `cuMemcpyAsync`-style calls.
+int MEMORY_COPY_HOST_TO_DEVICE = 1;
+int MEMORY_COPY_DEVICE_TO_HOST = 2;
+int MEMORY_COPY_DEVICE_TO_DEVICE = 3;
+
+// ---------------------------------------------------------------------------
+// Driver initialization and devices.
+// ---------------------------------------------------------------------------
+
+// Initializes the driver. `flags` must be zero.
+import { cuInit } from cudaNative;
+
+// Answers the driver API version into `versionOut`. `versionOut` points at a
+// four-byte integer.
+import { cuDriverGetVersion } from cudaNative;
+
+// Answers the number of compute-capable devices into `countOut`.
+import { cuDeviceGetCount } from cudaNative;
+
+// Answers the device handle for `ordinal` into `deviceOut`.
+import { cuDeviceGet } from cudaNative;
+
+// Writes the device name into `nameBuffer`, at most `bufferLength` bytes.
+import { cuDeviceGetName } from cudaNative;
+
+// Answers one device attribute into `valueOut`. `attribute` is one of the
+// DEVICE_ATTRIBUTE_* constants.
+import { cuDeviceGetAttribute } from cudaNative;
+
+// Answers total device memory in bytes into `bytesOut`.
+import { cuDeviceTotalMem } from cudaNative;
+
+// ---------------------------------------------------------------------------
+// Contexts.
+// ---------------------------------------------------------------------------
+
+// Creates a context on `device` into `contextOut`. `flags` is
+// CONTEXT_FLAG_*.
+import { cuCtxCreate } from cudaNative;
+
+// Destroys a context. All resources allocated in it are released.
+import { cuCtxDestroy } from cudaNative;
+
+// Binds `context` to the calling thread.
+import { cuCtxSetCurrent } from cudaNative;
+
+// Answers the calling thread's context into `contextOut`.
+import { cuCtxGetCurrent } from cudaNative;
+
+// Blocks until the device has completed all preceding work in the context.
+import { cuCtxSynchronize } from cudaNative;
+
+// ---------------------------------------------------------------------------
+// Device memory.
+// ---------------------------------------------------------------------------
+
+// Allocates `byteCount` bytes of device memory into `pointerOut`.
+import { cuMemAlloc } from cudaNative;
+
+// Frees device memory previously returned by `cuMemAlloc`.
+import { cuMemFree } from cudaNative;
+
+// Copies `byteCount` bytes from host `source` to device `destination`.
+import { cuMemcpyHtoD } from cudaNative;
+
+// Copies `byteCount` bytes from device `source` to host `destination`.
+import { cuMemcpyDtoH } from cudaNative;
+
+// Copies `byteCount` bytes from device `source` to device `destination`.
+import { cuMemcpyDtoD } from cudaNative;
+
+// Sets `valueCount` 32-bit values at `destination` to `value`.
+import { cuMemsetD32 } from cudaNative;
+
+// Sets `byteCount` bytes at `destination` to `value`.
+import { cuMemsetD8 } from cudaNative;
+
+// ---------------------------------------------------------------------------
+// Modules and kernels.
+// ---------------------------------------------------------------------------
+
+// Loads a module from a null-terminated PTX or image string into `moduleOut`.
+import { cuModuleLoadData } from cudaNative;
+
+// Unloads a module.
+import { cuModuleUnload } from cudaNative;
+
+// Answers a kernel handle from `module` named `name` into `functionOut`.
+import { cuModuleGetFunction } from cudaNative;
+
+// Launches a kernel. `parameters` is a pointer to an array of pointers, each
+// pointing at one argument; `extra` is normally null. Grid/block dimensions
+// are unsigned. `sharedMemBytes` reserves dynamic shared memory.
+import { cuLaunchKernel } from cudaNative;
+
+// ---------------------------------------------------------------------------
+// Streams.
+// ---------------------------------------------------------------------------
+
+// Creates a stream into `streamOut`. `flags` is STREAM_FLAG_*.
+import { cuStreamCreate } from cudaNative;
+
+// Destroys a stream.
+import { cuStreamDestroy } from cudaNative;
+
+// Blocks until all work in `stream` has completed.
+import { cuStreamSynchronize } from cudaNative;
+
+// Answers whether all work in `stream` has completed (GPU_STATUS_SUCCESS) or
+// not yet (GPU_STATUS_NOT_READY).
+import { cuStreamQuery } from cudaNative;
+
+// ---------------------------------------------------------------------------
+// Events (timing).
+// ---------------------------------------------------------------------------
+
+// Creates an event into `eventOut`. `flags` is EVENT_FLAG_*.
+import { cuEventCreate } from cudaNative;
+
+// Destroys an event.
+import { cuEventDestroy } from cudaNative;
+
+// Records `event` in `stream`.
+import { cuEventRecord } from cudaNative;
+
+// Blocks until `event` has completed.
+import { cuEventSynchronize } from cudaNative;
+
+// Answers milliseconds between `startEvent` and `endEvent` into `millisecondsOut`.
+import { cuEventElapsedTime } from cudaNative;
+
+// Answers whether `event` has completed.
+import { cuEventQuery } from cudaNative;
+
+// ---------------------------------------------------------------------------
+// Error strings.
+// ---------------------------------------------------------------------------
+
+// Answers a human-readable message for `status` into `messageOut`.
+import { cuGetErrorString } from cudaNative;
+
+// Answers a short name for `status` into `nameOut`.
+import { cuGetErrorName } from cudaNative;

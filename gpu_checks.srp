@@ -1,0 +1,18 @@
+{
+    name: "gpu_checks",
+    version: "0.1.0",
+    description: "Checks for the CUDA library GPU backend",
+    author: "Silver",
+    copyright: "Copyright 2026",
+    entry: "tests/gpu_checks.sr",
+    sources: [
+        "tests/gpu_checks.sr"
+    ],
+    imports: [
+        "cuda.qs"
+    ],
+    nativeModules: [
+        { module: "cudaNative", windows: "nvcuda.dll", linux: "libcuda.so.1" }
+    ],
+    output: "tests/output/gpu_checks.exe"
+}

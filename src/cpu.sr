@@ -1,0 +1,365 @@
+// CPU reference backend. Mirrors the GPU operation set on plain `float64`
+// arrays so results can be compared, and so tensor math keeps working when
+// no GPU is present. Uses Silver's own numeric core semantics.
+
+mod export cpu;
+
+
+import { GpuException } from gpu_exception;
+
+// Dense, row-major, float64 tensor on the CPU.
+public class CpuTensor {
+    private prop float64[] cells;
+    private prop int[] shape;
+    private prop int elementCount;
+
+    construct(int[] shape) {
+        this.shape = copyShapeCpu(shape);
+        this.elementCount = elementCountOfCpu(shape);
+        this.cells = new float64[this.elementCount];
+        int index = 0;
+        while (index < this.elementCount) {
+            this.cells[index] = 0.0;
+            index++;
+        }
+    }
+
+    public static CpuTensor fromFlat(float64[] values, int[] shape) {
+        CpuTensor tensor = new CpuTensor(shape);
+        int index = 0;
+        while (index < values.length && index < tensor.elementCount) {
+            tensor.cells[index] = values[index];
+            index++;
+        }
+        return tensor;
+    }
+
+    public static CpuTensor fromRows(float64[][] rows) {
+        int rowCount = rows.length;
+        int columnCount = 0;
+        if (rowCount > 0) { columnCount = rows[0].length; }
+        int[] shape = [rowCount, columnCount];
+        CpuTensor tensor = new CpuTensor(shape);
+        int row = 0;
+        while (row < rowCount) {
+            float64[] values = rows[row];
+            int column = 0;
+            while (column < columnCount) {
+                if (column < values.length) {
+                    tensor.cells[row * columnCount + column] = values[column];
+                }
+                column++;
+            }
+            row++;
+        }
+        return tensor;
+    }
+
+    public int[] shape() { return copyShapeCpu(this.shape); }
+    public int rank() { return this.shape.length; }
+    public int elementCount() { return this.elementCount; }
+    public int rowCount() { if (this.shape.length >= 1) { return this.shape[0]; } return 1; }
+    public int columnCount() { if (this.shape.length >= 2) { return this.shape[1]; } return 1; }
+
+    public float64 at(int index) { return this.cells[index]; }
+    public void set(int index, float64 value) { this.cells[index] = value; }
+    public float64[] toFlat() {
+        float64[] copy = new float64[this.elementCount];
+        int index = 0;
+        while (index < this.elementCount) {
+            copy[index] = this.cells[index];
+            index++;
+        }
+        return copy;
+    }
+
+    public float64[][] toRows() {
+        int rowCount = rowCount();
+        int columnCount = columnCount();
+        float64[][] rows = [];
+        int row = 0;
+        while (row < rowCount) {
+            float64[] values = [];
+            int column = 0;
+            while (column < columnCount) {
+                int index = row * columnCount + column;
+                if (index < this.elementCount) { values.add(this.cells[index]); } else { values.add(0.0); }
+                column++;
+            }
+            rows.add(values);
+            row++;
+        }
+        return rows;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// CPU operation reference implementation.
+// ---------------------------------------------------------------------------
+
+public class CpuOps {
+
+    public static CpuTensor add(CpuTensor left, CpuTensor right) {
+        requireSame(left, right, "add");
+        return elementwiseBinary(left, right, 0);
+    }
+
+    public static CpuTensor subtract(CpuTensor left, CpuTensor right) {
+        requireSame(left, right, "subtract");
+        return elementwiseBinary(left, right, 1);
+    }
+
+    public static CpuTensor multiply(CpuTensor left, CpuTensor right) {
+        requireSame(left, right, "multiply");
+        return elementwiseBinary(left, right, 2);
+    }
+
+    public static CpuTensor divide(CpuTensor left, CpuTensor right) {
+        requireSame(left, right, "divide");
+        return elementwiseBinary(left, right, 3);
+    }
+
+    public static CpuTensor addScalar(CpuTensor input, float64 value) {
+        return elementwiseScalar(input, value, 0);
+    }
+
+    public static CpuTensor scale(CpuTensor input, float64 factor) {
+        return elementwiseScalar(input, factor, 1);
+    }
+
+    public static CpuTensor relu(CpuTensor input) {
+        CpuTensor output = new CpuTensor(input.shape());
+        int index = 0;
+        while (index < input.elementCount()) {
+            float64 value = input.at(index);
+            output.set(index, value > 0.0 ? value : 0.0);
+            index++;
+        }
+        return output;
+    }
+
+    public static CpuTensor sigmoid(CpuTensor input) {
+        CpuTensor output = new CpuTensor(input.shape());
+        int index = 0;
+        while (index < input.elementCount()) {
+            output.set(index, logisticSigmoidCpu(input.at(index)));
+            index++;
+        }
+        return output;
+    }
+
+    public static CpuTensor tanh(CpuTensor input) {
+        CpuTensor output = new CpuTensor(input.shape());
+        int index = 0;
+        while (index < input.elementCount()) {
+            output.set(index, hyperbolicTangentCpu(input.at(index)));
+            index++;
+        }
+        return output;
+    }
+
+    public static CpuTensor exp(CpuTensor input) {
+        CpuTensor output = new CpuTensor(input.shape());
+        int index = 0;
+        while (index < input.elementCount()) {
+            output.set(index, expCpu(input.at(index)));
+            index++;
+        }
+        return output;
+    }
+
+    public static void fill(CpuTensor target, float64 value) {
+        int index = 0;
+        while (index < target.elementCount()) {
+            target.set(index, value);
+            index++;
+        }
+    }
+
+    // Row-major matrix multiply for 2-D tensors: (M x K) * (K x N) -> (M x N).
+    public static CpuTensor matmul(CpuTensor left, CpuTensor right) {
+        int m = left.rowCount();
+        int k = left.columnCount();
+        int n = right.columnCount();
+        if (k != right.rowCount()) {
+            throw new GpuException("matmul: inner dimensions " + k + " vs " + right.rowCount() + " mismatch");
+        }
+        int[] shape = [m, n];
+        CpuTensor output = new CpuTensor(shape);
+        int row = 0;
+        while (row < m) {
+            int inner = 0;
+            while (inner < k) {
+                float64 a = left.at(row * k + inner);
+                if (a != 0.0) {
+                    int column = 0;
+                    while (column < n) {
+                        float64 current = output.at(row * n + column);
+                        output.set(row * n + column, current + a * right.at(inner * n + column));
+                        column++;
+                    }
+                }
+                inner++;
+            }
+            row++;
+        }
+        return output;
+    }
+
+    // Row-major transpose for 2-D tensors.
+    public static CpuTensor transpose(CpuTensor input) {
+        int m = input.rowCount();
+        int n = input.columnCount();
+        int[] shape = [n, m];
+        CpuTensor output = new CpuTensor(shape);
+        int row = 0;
+        while (row < m) {
+            int column = 0;
+            while (column < n) {
+                output.set(column * m + row, input.at(row * n + column));
+                column++;
+            }
+            row++;
+        }
+        return output;
+    }
+
+    // Sum of all elements.
+    public static float64 sum(CpuTensor input) {
+        float64 total = 0.0;
+        int index = 0;
+        while (index < input.elementCount()) {
+            total += input.at(index);
+            index++;
+        }
+        return total;
+    }
+
+    // Mean of all elements (zero for an empty tensor).
+    public static float64 mean(CpuTensor input) {
+        if (input.elementCount() == 0) { return 0.0; }
+        return CpuOps.sum(input) / float64(input.elementCount());
+    }
+
+    // Row-wise softmax for 2-D tensors.
+    public static CpuTensor softmaxRows(CpuTensor input) {
+        int rowCount = input.rowCount();
+        int columnCount = input.columnCount();
+        int[] shape = [rowCount, columnCount];
+        CpuTensor output = new CpuTensor(shape);
+        int row = 0;
+        while (row < rowCount) {
+            float64 largest = input.at(row * columnCount);
+            int column = 1;
+            while (column < columnCount) {
+                float64 value = input.at(row * columnCount + column);
+                if (value > largest) { largest = value; }
+                column++;
+            }
+            float64 total = 0.0;
+            column = 0;
+            while (column < columnCount) {
+                float64 value = expCpu(input.at(row * columnCount + column) - largest);
+                output.set(row * columnCount + column, value);
+                total += value;
+                column++;
+            }
+            column = 0;
+            while (column < columnCount) {
+                output.set(row * columnCount + column, output.at(row * columnCount + column) / total);
+                column++;
+            }
+            row++;
+        }
+        return output;
+    }
+
+    private static CpuTensor elementwiseBinary(CpuTensor left, CpuTensor right, int kind) {
+        CpuTensor output = new CpuTensor(left.shape());
+        int index = 0;
+        while (index < left.elementCount()) {
+            float64 a = left.at(index);
+            float64 b = right.at(index);
+            float64 value = a;
+            if (kind == 0) { value = a + b; }
+            if (kind == 1) { value = a - b; }
+            if (kind == 2) { value = a * b; }
+            if (kind == 3) { value = a / b; }
+            output.set(index, value);
+            index++;
+        }
+        return output;
+    }
+
+    private static CpuTensor elementwiseScalar(CpuTensor input, float64 scalar, int kind) {
+        CpuTensor output = new CpuTensor(input.shape());
+        int index = 0;
+        while (index < input.elementCount()) {
+            float64 value = input.at(index);
+            if (kind == 0) { output.set(index, value + scalar); } else { output.set(index, value * scalar); }
+            index++;
+        }
+        return output;
+    }
+
+    private static void requireSame(CpuTensor left, CpuTensor right, string operation) {
+        if (left.elementCount() != right.elementCount()) {
+            throw new GpuException(operation + ": element count mismatch " +
+                left.elementCount() + " vs " + right.elementCount());
+        }
+    }
+}
+
+float64 logisticSigmoidCpu(float64 value) {
+    if (value >= 0.0) {
+        return 1.0 / (1.0 + expCpu(-value));
+    }
+    float64 exponential = expCpu(value);
+    return exponential / (1.0 + exponential);
+}
+
+float64 hyperbolicTangentCpu(float64 value) {
+    if (value > 20.0) { return 1.0; }
+    if (value < -20.0) { return -1.0; }
+    float64 exponential = expCpu(2.0 * value);
+    return (exponential - 1.0) / (exponential + 1.0);
+}
+
+int elementCountOfCpu(int[] shape) {
+    int count = 1;
+    int index = 0;
+    while (index < shape.length) {
+        int dimension = shape[index];
+        if (dimension < 0) { dimension = 0; }
+        count *= dimension;
+        index++;
+    }
+    if (shape.length == 0) { count = 1; }
+    return count;
+}
+
+int[] copyShapeCpu(int[] shape) {
+    int[] copy = [];
+    int index = 0;
+    while (index < shape.length) {
+        copy.add(shape[index]);
+        index++;
+    }
+    return copy;
+}
+
+// e^x via range reduction and series.
+float64 expCpu(float64 value) {
+    if (value > 700.0) { return 1.0e300; }
+    if (value < -745.0) { return 0.0; }
+    int k = int(value / 0.6931471805599453);
+    float64 r = value - float64(k) * 0.6931471805599453;
+    float64 term = 1.0;
+    float64 total = 1.0;
+    int n = 1;
+    while (n <= 20) { term = term * r / float64(n); total += term; n++; }
+    float64 scale = 1.0;
+    if (k >= 0) { int i = 0; while (i < k && i < 1023) { scale *= 2.0; i++; } }
+    else { int i = 0; while (i < -k && i < 1023) { scale *= 0.5; i++; } }
+    return total * scale;
+}

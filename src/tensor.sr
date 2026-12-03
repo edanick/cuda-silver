@@ -1,0 +1,249 @@
+// GPU tensor: a dense float64 tensor backed by device memory.
+
+mod export tensor;
+
+import * from native;
+import { GpuException } from gpu_exception;
+import { GpuContext } from context;
+import { Stream } from stream;
+import { Kernel } from kernel;
+import { KernelArgument } from kernel;
+import { KernelModule } from kernel;
+
+// A dense, row-major, float64 tensor resident on the GPU.
+public class DeviceTensor {
+    private prop int devicePointer;
+    private prop int[] shape;
+    private prop int elementCount;
+    private prop GpuContext context;
+    private prop Stream stream;
+
+    private construct(GpuContext context, Stream stream, int devicePointer, int[] shape, int elementCount) {
+        this.context = context;
+        this.stream = stream;
+        this.devicePointer = devicePointer;
+        this.shape = shape;
+        this.elementCount = elementCount;
+    }
+
+    // Native device pointer.
+    public int nativePointer() {
+        return this.devicePointer;
+    }
+
+    public int[] shape() {
+        int[] copy = [];
+        int index = 0;
+        while (index < this.shape.length) {
+            copy.add(this.shape[index]);
+            index++;
+        }
+        return copy;
+    }
+
+    public int rank() {
+        return this.shape.length;
+    }
+
+    public int elementCount() {
+        return this.elementCount;
+    }
+
+    public int rowCount() {
+        if (this.shape.length >= 1) { return this.shape[0]; }
+        return 1;
+    }
+
+    public int columnCount() {
+        if (this.shape.length >= 2) { return this.shape[1]; }
+        return 1;
+    }
+
+    // ------------------------------------------------------------------
+    // Construction
+    // ------------------------------------------------------------------
+
+    // Allocates a zero-filled tensor of `shape` on `context`. Uses the
+    // default stream unless `stream` is provided.
+    public static DeviceTensor zeros(GpuContext context, int[] shape, Stream stream) {
+        DeviceTensor tensor = allocate(context, stream, shape);
+        int status = cuMemsetD32(tensor.devicePointer, 0, tensor.elementCount * 2);
+        if (status != GPU_STATUS_SUCCESS) {
+            throw new GpuException("cuMemsetD32 failed", status);
+        }
+        return tensor;
+    }
+
+    // Allocates an uninitialized tensor of `shape`.
+    public static DeviceTensor allocate(GpuContext context, Stream stream, int[] shape) {
+        int elementCount = elementCountOf(shape);
+        int byteCount = elementCount * 8;
+        if (byteCount < 1) { byteCount = 1; }
+        int[] pointerOut = [0, 0];
+        int status = cuMemAlloc(&pointerOut, byteCount);
+        if (status != GPU_STATUS_SUCCESS) {
+            throw new GpuException("cuMemAlloc failed", status);
+        }
+        int devicePointer = pointerOut[0];
+        int[] shapeCopy = copyShape(shape);
+        return new DeviceTensor(context, streamOrDefault(stream), devicePointer, shapeCopy, elementCount);
+    }
+
+    // Uploads a flat host array as a 1-D tensor of `length`.
+    public static DeviceTensor fromFlat(GpuContext context, Stream stream, float64[] values) {
+        int[] shape = [values.length];
+        DeviceTensor tensor = allocate(context, stream, shape);
+        tensor.uploadFlat(values);
+        return tensor;
+    }
+
+    // Uploads a flat host array as a 2-D `rows` x `columns` tensor.
+    public static DeviceTensor fromFlatShaped(GpuContext context, Stream stream, float64[] values, int rows, int columns) {
+        int[] shape = [rows, columns];
+        DeviceTensor tensor = allocate(context, stream, shape);
+        tensor.uploadFlat(values);
+        return tensor;
+    }
+
+    // Uploads a row-major nested host matrix.
+    public static DeviceTensor fromRows(GpuContext context, Stream stream, float64[][] rows) {
+        int rowCount = rows.length;
+        int columnCount = 0;
+        if (rowCount > 0) { columnCount = rows[0].length; }
+        int[] shape = [rowCount, columnCount];
+        DeviceTensor tensor = allocate(context, stream, shape);
+        float64[] flat = flattenRows(rows, rowCount, columnCount);
+        tensor.uploadFlat(flat);
+        return tensor;
+    }
+
+    // ------------------------------------------------------------------
+    // Host <-> device transfer
+    // ------------------------------------------------------------------
+
+    // Copies `elementCount` host values to device, starting at host offset 0.
+    public void uploadFlat(float64[] values) {
+        int byteCount = this.elementCount * 8;
+        int sourceCount = values.length;
+        if (sourceCount < this.elementCount) {
+            // upload what we have; remaining device bytes are untouched
+            byteCount = sourceCount * 8;
+        }
+        int status = cuMemcpyHtoD(this.devicePointer, &values, byteCount);
+        if (status != GPU_STATUS_SUCCESS) {
+            throw new GpuException("cuMemcpyHtoD failed", status);
+        }
+    }
+
+    // Downloads the tensor to a flat host array.
+    public float64[] toFlat() {
+        float64[] values = new float64[this.elementCount];
+        int byteCount = this.elementCount * 8;
+        int status = cuMemcpyDtoH(&values, this.devicePointer, byteCount);
+        if (status != GPU_STATUS_SUCCESS) {
+            throw new GpuException("cuMemcpyDtoH failed", status);
+        }
+        this.synchronize();
+        return values;
+    }
+
+    // Downloads a 2-D tensor to nested row-major rows.
+    public float64[][] toRows() {
+        float64[] flat = toFlat();
+        int rowCount = rowCount();
+        int columnCount = columnCount();
+        float64[][] rows = [];
+        int row = 0;
+        while (row < rowCount) {
+            float64[] values = [];
+            int column = 0;
+            while (column < columnCount) {
+                int index = row * columnCount + column;
+                if (index < flat.length) {
+                    values.add(flat[index]);
+                } else {
+                    values.add(0.0);
+                }
+                column++;
+            }
+            rows.add(values);
+            row++;
+        }
+        return rows;
+    }
+
+    // ------------------------------------------------------------------
+    // Synchronization and lifetime
+    // ------------------------------------------------------------------
+
+    // Blocks until pending work touching this tensor has completed.
+    public void synchronize() {
+        int status = cuStreamSynchronize(this.stream.nativeHandle());
+        if (status != GPU_STATUS_SUCCESS) {
+            throw new GpuException("cuStreamSynchronize failed", status);
+        }
+    }
+
+    public Stream stream() {
+        return this.stream;
+    }
+
+    // Frees device memory. The tensor must not be used afterwards.
+    public void close() {
+        if (this.devicePointer != 0) {
+            int status = cuMemFree(this.devicePointer);
+            if (status != GPU_STATUS_SUCCESS) {
+                throw new GpuException("cuMemFree failed", status);
+            }
+            this.devicePointer = 0;
+        }
+    }
+}
+
+// Total element count of a shape.
+int elementCountOf(int[] shape) {
+    int count = 1;
+    int index = 0;
+    while (index < shape.length) {
+        int dimension = shape[index];
+        if (dimension < 0) { dimension = 0; }
+        count *= dimension;
+        index++;
+    }
+    if (shape.length == 0) { count = 1; }
+    return count;
+}
+
+int[] copyShape(int[] shape) {
+    int[] copy = [];
+    int index = 0;
+    while (index < shape.length) {
+        copy.add(shape[index]);
+        index++;
+    }
+    return copy;
+}
+
+float64[] flattenRows(float64[][] rows, int rowCount, int columnCount) {
+    float64[] flat = [];
+    int row = 0;
+    while (row < rowCount) {
+        float64[] values = rows[row];
+        int column = 0;
+        while (column < columnCount) {
+            if (column < values.length) {
+                flat.add(values[column]);
+            } else {
+                flat.add(0.0);
+            }
+            column++;
+        }
+        row++;
+    }
+    return flat;
+}
+
+Stream streamOrDefault(Stream stream) {
+    if (stream != null) { return stream; }
+    return Stream.defaultStream();
+}

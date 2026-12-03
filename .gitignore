@@ -1,0 +1,7 @@
+# build outputs
+cuda.qs
+tests/output/
+*.exe
+
+# read-only upstream study material
+references/

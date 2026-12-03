@@ -1,0 +1,19 @@
+{
+    name: "cpu_checks",
+    version: "0.1.0",
+    description: "Checks for the CUDA library CPU reference backend",
+    author: "Silver",
+    copyright: "Copyright 2026",
+    entry: "tests/cpu_checks.sr",
+    sources: [
+        "tests/cpu_checks.sr"
+    ],
+    imports: [
+        "cuda.qs"
+    ],
+    nativeModules: [
+        { module: "cudaNative", windows: "nvcuda.dll", linux: "libcuda.so.1" }
+    ],
+    output: "tests/output/cpu_checks.exe"
+}
+

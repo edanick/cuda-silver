@@ -1,0 +1,209 @@
+// GPU tensor operations. Elementwise kernels run on device; results stay
+// resident on the GPU. A matching CPU reference implementation lives in
+// `cpu.sr` and is used to validate results.
+
+mod export ops;
+
+import * from native;
+import { GpuException } from gpu_exception;
+import { GpuContext } from context;
+import { Stream } from stream;
+import { DeviceTensor } from tensor;
+import { Kernel } from kernel;
+import { KernelArgument } from kernel;
+import { KernelModule } from kernel;
+import { DEFAULT_BLOCK_SIZE } from kernel;
+
+// An accelerator bound to a context and a loaded kernel module.
+public class Gpu {
+    private prop GpuContext context;
+    private prop KernelModule module;
+    private prop Stream stream;
+
+    private construct(GpuContext context, KernelModule module, Stream stream) {
+        this.context = context;
+        this.module = module;
+        this.stream = stream;
+    }
+
+    // Opens the first GPU, loads the elementwise kernel module from `ptx`,
+    // and returns a ready accelerator. `ptx` is the PTX source of
+    // `kernels/elementwise.ptx`.
+    public static Gpu open(string elementwisePtx) {
+        GpuContext context = GpuContext.openDefault();
+        KernelModule module = KernelModule.loadPtx(context, elementwisePtx);
+        return new Gpu(context, module, Stream.defaultStream());
+    }
+
+    // Wraps an existing context and PTX source.
+    public static Gpu withContext(GpuContext context, string elementwisePtx, Stream stream) {
+        KernelModule module = KernelModule.loadPtx(context, elementwisePtx);
+        Stream chosen = stream;
+        if (chosen == null) { chosen = Stream.defaultStream(); }
+        return new Gpu(context, module, chosen);
+    }
+
+    public GpuContext context() { return this.context; }
+    public Stream stream() { return this.stream; }
+
+    // ------------------------------------------------------------------
+    // Tensor creation
+    // ------------------------------------------------------------------
+
+    public DeviceTensor zeros(int[] shape) {
+        return DeviceTensor.zeros(this.context, shape, this.stream);
+    }
+
+    public DeviceTensor fromFlat(float64[] values) {
+        return DeviceTensor.fromFlat(this.context, this.stream, values);
+    }
+
+    public DeviceTensor fromFlatShaped(float64[] values, int rows, int columns) {
+        return DeviceTensor.fromFlatShaped(this.context, this.stream, values, rows, columns);
+    }
+
+    public DeviceTensor fromRows(float64[][] rows) {
+        return DeviceTensor.fromRows(this.context, this.stream, rows);
+    }
+
+    // ------------------------------------------------------------------
+    // Elementwise binary
+    // ------------------------------------------------------------------
+
+    public DeviceTensor add(DeviceTensor left, DeviceTensor right) {
+        requireSameLength(left, right, "add");
+        return elementwiseBinary("add", left, right);
+    }
+
+    public DeviceTensor subtract(DeviceTensor left, DeviceTensor right) {
+        requireSameLength(left, right, "subtract");
+        return elementwiseBinary("sub", left, right);
+    }
+
+    public DeviceTensor multiply(DeviceTensor left, DeviceTensor right) {
+        requireSameLength(left, right, "multiply");
+        return elementwiseBinary("mul", left, right);
+    }
+
+    public DeviceTensor divide(DeviceTensor left, DeviceTensor right) {
+        requireSameLength(left, right, "divide");
+        return elementwiseBinary("div", left, right);
+    }
+
+    // ------------------------------------------------------------------
+    // Elementwise scalar
+    // ------------------------------------------------------------------
+
+    public DeviceTensor addScalar(DeviceTensor input, float64 value) {
+        return elementwiseScalar("addScalar", input, value);
+    }
+
+    public DeviceTensor scale(DeviceTensor input, float64 factor) {
+        return elementwiseScalar("scale", input, factor);
+    }
+
+    // ------------------------------------------------------------------
+    // Activations
+    // ------------------------------------------------------------------
+
+    public DeviceTensor relu(DeviceTensor input) {
+        return elementwiseUnary("relu", input);
+    }
+
+    public DeviceTensor sigmoid(DeviceTensor input) {
+        return elementwiseUnary("sigmoid", input);
+    }
+
+    public DeviceTensor tanh(DeviceTensor input) {
+        return elementwiseUnary("tanhKernel", input);
+    }
+
+    public DeviceTensor exp(DeviceTensor input) {
+        return elementwiseUnary("expKernel", input);
+    }
+
+    // ------------------------------------------------------------------
+    // Fill
+    // ------------------------------------------------------------------
+
+    public DeviceTensor fill(DeviceTensor target, float64 value) {
+        Kernel kernel = this.module.kernel("fillKernel");
+        int count = target.elementCount();
+        KernelArgument[] parameters = [
+            KernelArgument.unsigned64(target.nativePointer()),
+            KernelArgument.float64(value),
+            KernelArgument.unsigned32(count)
+        ];
+        kernel.launch1D(count, DEFAULT_BLOCK_SIZE, parameters, this.stream);
+        return target;
+    }
+
+    // ------------------------------------------------------------------
+    // Synchronization / lifetime
+    // ------------------------------------------------------------------
+
+    public void synchronize() {
+        this.stream.synchronize();
+    }
+
+    public void close() {
+        this.module.close();
+        this.context.close();
+    }
+
+    // ------------------------------------------------------------------
+    // internals
+    // ------------------------------------------------------------------
+
+    private DeviceTensor elementwiseUnary(string kernelName, DeviceTensor input) {
+        int count = input.elementCount();
+        int[] shape = input.shape();
+        DeviceTensor output = DeviceTensor.allocate(this.context, this.stream, shape);
+        Kernel kernel = this.module.kernel(kernelName);
+        KernelArgument[] parameters = [
+            KernelArgument.unsigned64(output.nativePointer()),
+            KernelArgument.unsigned64(input.nativePointer()),
+            KernelArgument.unsigned32(count)
+        ];
+        kernel.launch1D(count, DEFAULT_BLOCK_SIZE, parameters, this.stream);
+        return output;
+    }
+
+    private DeviceTensor elementwiseBinary(string kernelName, DeviceTensor left, DeviceTensor right) {
+        int count = left.elementCount();
+        int[] shape = left.shape();
+        DeviceTensor output = DeviceTensor.allocate(this.context, this.stream, shape);
+        Kernel kernel = this.module.kernel(kernelName);
+        KernelArgument[] parameters = [
+            KernelArgument.unsigned64(output.nativePointer()),
+            KernelArgument.unsigned64(left.nativePointer()),
+            KernelArgument.unsigned64(right.nativePointer()),
+            KernelArgument.unsigned32(count)
+        ];
+        kernel.launch1D(count, DEFAULT_BLOCK_SIZE, parameters, this.stream);
+        return output;
+    }
+
+    private DeviceTensor elementwiseScalar(string kernelName, DeviceTensor input, float64 value) {
+        int count = input.elementCount();
+        int[] shape = input.shape();
+        DeviceTensor output = DeviceTensor.allocate(this.context, this.stream, shape);
+        Kernel kernel = this.module.kernel(kernelName);
+        // kernel signature: (dst, src, value, n)
+        KernelArgument[] parameters = [
+            KernelArgument.unsigned64(output.nativePointer()),
+            KernelArgument.unsigned64(input.nativePointer()),
+            KernelArgument.float64(value),
+            KernelArgument.unsigned32(count)
+        ];
+        kernel.launch1D(count, DEFAULT_BLOCK_SIZE, parameters, this.stream);
+        return output;
+    }
+
+    private void requireSameLength(DeviceTensor left, DeviceTensor right, string operation) {
+        if (left.elementCount() != right.elementCount()) {
+            throw new GpuException(operation + ": element count mismatch " +
+                left.elementCount() + " vs " + right.elementCount());
+        }
+    }
+}

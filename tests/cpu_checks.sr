@@ -1,0 +1,62 @@
+// Checks for the CPU reference backend. Mirrors GPU op semantics on CPU.
+
+import { CpuTensor } from cpu;
+import { CpuOps } from cpu;
+
+void requireClose(float64 actual, float64 expected, string label) {
+    float64 difference = actual - expected;
+    if (difference < 0.0) { difference = -difference; }
+    if (difference > 1e-6) {
+        printline("FAIL " + label + ": got " + actual + " expected " + expected);
+        exit(1);
+    }
+}
+
+void main() {
+    int[] shape = [2, 2];
+    float64[] values = [1.0, 2.0, 3.0, 4.0];
+    CpuTensor a = CpuTensor.fromFlat(values, shape);
+    CpuTensor b = CpuTensor.fromFlat(values, shape);
+
+    requireClose(CpuOps.sum(CpuOps.add(a, b)), 20.0, "add sum");
+    requireClose(CpuOps.sum(CpuOps.subtract(a, b)), 0.0, "subtract sum");
+    requireClose(CpuOps.sum(CpuOps.multiply(a, b)), 30.0, "multiply sum");
+    requireClose(CpuOps.sum(CpuOps.divide(a, b)), 4.0, "divide sum");
+    requireClose(CpuOps.mean(a), 2.5, "mean");
+    requireClose(CpuOps.sum(a), 10.0, "sum");
+    requireClose(CpuOps.sum(CpuOps.addScalar(a, 1.0)), 14.0, "addScalar");
+    requireClose(CpuOps.sum(CpuOps.scale(a, 2.0)), 20.0, "scale");
+
+    int[] oneShape = [1];
+    CpuTensor z = CpuTensor.fromFlat([0.0], oneShape);
+    requireClose(CpuOps.sigmoid(z).at(0), 0.5, "sigmoid(0)");
+    requireClose(CpuOps.tanh(z).at(0), 0.0, "tanh(0)");
+    requireClose(CpuOps.exp(z).at(0), 1.0, "exp(0)");
+    requireClose(CpuOps.relu(CpuTensor.fromFlat([-1.0], oneShape)).at(0), 0.0, "relu(-1)");
+    requireClose(CpuOps.relu(CpuTensor.fromFlat([3.0], oneShape)).at(0), 3.0, "relu(3)");
+
+    int[] kShape = [2, 3];
+    int[] nShape = [3, 2];
+    CpuTensor left = CpuTensor.fromFlat([1.0, 2.0, 3.0, 4.0, 5.0, 6.0], kShape);
+    CpuTensor right = CpuTensor.fromFlat([1.0, 0.0, 0.0, 1.0, 1.0, 1.0], nShape);
+    CpuTensor product = CpuOps.matmul(left, right);
+    float64[] out = product.toFlat();
+    requireClose(out[0], 4.0, "matmul[0]");
+    requireClose(out[1], 5.0, "matmul[1]");
+    requireClose(out[2], 10.0, "matmul[2]");
+    requireClose(out[3], 11.0, "matmul[3]");
+
+    CpuTensor transposed = CpuOps.transpose(left);
+    requireClose(transposed.rowCount(), 3, "transpose rows");
+    requireClose(transposed.columnCount(), 2, "transpose cols");
+    requireClose(transposed.at(0), 1.0, "transpose[0]");
+    requireClose(transposed.at(1), 4.0, "transpose[1]");
+
+    CpuTensor probs = CpuOps.softmaxRows(left);
+    float64[] probsFlat = probs.toFlat();
+    requireClose(probsFlat[0] + probsFlat[1] + probsFlat[2], 1.0, "softmax row sum");
+
+    printline("cpu checks passed");
+    exit(0);
+}
+

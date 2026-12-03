@@ -1,0 +1,7 @@
+// Silver GPU acceleration library entry point.
+//
+// GPU backend (`gpu` + `tensor` + `kernel` + `stream` + `event` + `context` +
+// `device`) targets the GPU compute driver; CPU backend (`cpu`) mirrors the
+// operation set. `gpuException` reports errors.
+
+mod export cuda;

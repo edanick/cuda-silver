@@ -1,0 +1,102 @@
+// GPU context lifecycle. A context owns device memory and loaded modules.
+
+mod export context;
+
+import * from native;
+import { GpuException } from gpu_exception;
+import { Device } from device;
+
+// Initializes the GPU driver. Answers whether a usable GPU was found.
+public bool gpuAvailable() {
+    int status = cuInit(0);
+    if (status != GPU_STATUS_SUCCESS) {
+        return false;
+    }
+    int[] countOut = [0];
+    int countStatus = cuDeviceGetCount(&countOut);
+    if (countStatus != GPU_STATUS_SUCCESS) {
+        return false;
+    }
+    return countOut[0] > 0;
+}
+
+// Returns every compute-capable device. Call `gpuAvailable` first, or this
+// throws when no device exists.
+public Device[] enumerateDevices() {
+    int status = cuInit(0);
+    requireContextSuccess(status, "cuInit");
+    int[] countOut = [0];
+    requireContextSuccess(cuDeviceGetCount(&countOut), "cuDeviceGetCount");
+    int count = countOut[0];
+    Device[] devices = [];
+    int ordinal = 0;
+    while (ordinal < count) {
+        int[] deviceOut = [0];
+        requireContextSuccess(cuDeviceGet(&deviceOut, ordinal), "cuDeviceGet");
+        devices.add(new Device(deviceOut[0]));
+        ordinal++;
+    }
+    return devices;
+}
+
+// A GPU execution context. Create with `GpuContext.open`.
+public class GpuContext {
+    private prop int contextHandle;
+    private prop Device device;
+
+    private construct(int contextHandle, Device device) {
+        this.contextHandle = contextHandle;
+        this.device = device;
+    }
+
+    // Opens a context on `device`. Initializes the driver.
+    public static GpuContext open(Device device) {
+        requireContextSuccess(cuInit(0), "cuInit");
+        int[] contextOut = [0];
+        int flags = CONTEXT_FLAG_SCHEDULE_AUTO;
+        requireContextSuccess(cuCtxCreate(&contextOut, flags, device.nativeHandle()), "cuCtxCreate");
+        GpuContext context = new GpuContext(contextOut[0], device);
+        return context;
+    }
+
+    // Opens a context on the first device.
+    public static GpuContext openDefault() {
+        Device[] devices = enumerateDevices();
+        if (devices.length == 0) {
+            throw new GpuException("no GPU device available");
+        }
+        return GpuContext.open(devices[0]);
+    }
+
+    public Device device() {
+        return this.device;
+    }
+
+    public int nativeHandle() {
+        return this.contextHandle;
+    }
+
+    // Binds this context to the calling thread.
+    public void makeCurrent() {
+        requireContextSuccess(cuCtxSetCurrent(this.contextHandle), "cuCtxSetCurrent");
+    }
+
+    // Blocks until all preceding work in this context has completed.
+    public void synchronize() {
+        requireContextSuccess(cuCtxSynchronize(), "cuCtxSynchronize");
+    }
+
+    // Releases the context and all resources allocated in it.
+    public void close() {
+        if (this.contextHandle != 0) {
+            requireContextSuccess(cuCtxDestroy(this.contextHandle), "cuCtxDestroy");
+            this.contextHandle = 0;
+        }
+    }
+}
+
+void requireContextSuccess(int status, string operation) {
+    if (status != GPU_STATUS_SUCCESS) {
+        throw new GpuException(operation + " failed", status);
+    }
+}
